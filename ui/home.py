@@ -63,7 +63,7 @@ class Home(ctk.CTk):
 
         self.new_directory_button = ctk.CTkButton(
             self.menu_bar,
-            text="📂  Nouveau dossier",
+            text="📂  Open Directory",
             command=self.select_directory,
             font=("Segoe UI", 12),
             height=38,
