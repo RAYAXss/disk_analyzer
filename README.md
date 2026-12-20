@@ -1,64 +1,49 @@
 # Disk Analyzer
 
-A Python application to analyze disk usage and explore storage consumption.
+A powerful tool to analyze disk usage and visualize file sizes in your directories.
 
-## Requirements
+## Features
 
-Before starting, make sure you have:
+- Real-time, progressive directory scanning (files and folders appear as they're found)
+- Detailed file size analysis with color-coded sizes
+- Live progress bar with item count and scan speed
+- Cancel button to stop a scan in progress
 
-- Python 3.10 or higher installed
-- Git installed
+## Quick start
 
-## Installation
+Requires Python 3.10+.
 
-### 1. Clone the repository
+- **Windows, no console window**: double-click `run.vbs`.
+- **Windows, with console (useful for errors/debugging)**: double-click `run.bat`.
+- **Linux/macOS**: `./run.sh`
 
-git clone <repository_url>
-cd <repository_name>
+Each script creates the virtual environment and installs dependencies on first run, then launches the app.
 
-### 2. Create a virtual environment
+## Manual installation
 
-Create a Python virtual environment:
+### Windows
 ```bash
-python -m venv .venv
-```
-### 3. Activate the virtual environment
-
-Windows:
-```bash
-.venv\Scripts\activate
-```
-Linux / macOS:
-```bash
-source .venv/bin/activate
-```
-After activation, you should see (.venv) at the beginning of your terminal line.
-
-### 4. Install dependencies
-
-Install the required Python packages:
-```bash
+python -m venv venv
+venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-Make sure the virtual environment is activated, then run:
-
 python main.py
-Deactivate the virtual environment
-
-When you are finished, you can exit the environment with:
-
-deactivate
-### Project Structure
-
-```bash
-Disk-Analyzer/
-│
-├── main.py
-├── requirements.txt
-├── .venv/
-└── README.md
-
 ```
 
-Once the application is running, you can explore your folders and see which files and directories are taking up the most storage space.
+### Linux/macOS
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+## Usage
+
+1. Click "📂 Nouveau dossier" to select a folder for analysis
+2. Watch the tree populate live and the progress bar track completion
+3. Use "✕ Annuler" to stop a scan early
+
+## Troubleshooting
+
+- **Permission Denied**: folders you can't read are shown as empty rather than failing the scan
+- **Slow scanning**: scanning a whole drive (e.g. `C:\`) walks every file on it — this is inherent to a full disk scan, not a bug; scope to a subfolder for faster results

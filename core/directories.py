@@ -1,125 +1,174 @@
 from pathlib import Path
-
 from typing import Callable
+import os
+import threading
+import time
+
+
 class DirectoryManager:
+    """
+    Scan progressif : chaque nœud est émis via `node_callback` dès qu'il est
+    prêt, sans attendre la fin de l'arbre complet.
+    """
 
     def __init__(
         self,
         directory: str,
-        progress_callback: Callable[[float], None] | None = None
+        progress_callback: Callable[[float, int, int], None] | None = None,
+        node_callback: Callable[[dict, str], None] | None = None,
     ):
         self.directory = Path(directory)
-
         self.progress_callback = progress_callback
+        self.node_callback = node_callback   # (node_dict, parent_tree_id)
 
-        self.total_items = 0
-        self.processed_items = 0
-    def count_items(self) -> int:
+        self._lock = threading.Lock()
+        self._processed = 0
+        self._total = 0
+        self._cancelled = False
+        self._last_tick_at = 0.0
 
-        total_items = 0
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
 
-        for item in self.directory.rglob("*"):
+    def start(self) -> None:
+        """Lance le scan dans le thread courant (à appeler depuis un Thread)."""
+        self._total = self._estimate_total(self.directory)
+        self._processed = 0
+        self._scan(self.directory, parent_id="")
 
-            try:
+        # Signale 100 % à la fin
+        if self.progress_callback and not self._cancelled:
+            self.progress_callback(1.0, self._processed, self._total)
 
-                if item.is_file() or item.is_dir():
-                    total_items += 1
+    def cancel(self) -> None:
+        self._cancelled = True
 
-            except OSError:
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
 
-                continue
+    def _estimate_total(self, directory: Path) -> int:
+        """Comptage rapide sur 1 niveau pour initialiser la barre (le reste
+        est extrapolé dynamiquement par `_tick`, pas de double parcours)."""
+        try:
+            with os.scandir(directory) as it:
+                return max(sum(1 for _ in it), 1)
+        except (PermissionError, OSError):
+            return 1
 
-        return total_items
-    
-    def update_progress(self):
-
-        self.processed_items += 1
-
-        if self.progress_callback is None:
-            return
-
-        if self.total_items == 0:
-            return
-
-        progress = (
-            self.processed_items
-            / self.total_items
-        )
-
-        self.progress_callback(
-            progress
-        )
-
-
-    def build_tree(self, directory: Path | None = None) -> dict:
+    def _scan(self, directory: Path, parent_id: str) -> int:
         """
-        Construit récursivement l'arbre complet du dossier.
+        Scanne `directory`, émet les fichiers individuellement puis le nœud
+        dossier une fois ses enfants connus. Retourne la taille totale.
         """
-
-        if directory is None:
-
-            directory = self.directory
-
-            self.total_items = self.count_items()
-
-            self.processed_items = 0
-
-        children = []
-        total_size = 0
+        if self._cancelled:
+            return 0
 
         try:
-            items = list(directory.iterdir())
-
+            entries = list(os.scandir(directory))
         except (PermissionError, OSError):
-            return {
+            # Dossier inaccessible : on émet quand même un nœud vide
+            empty = {
                 "name": directory.name,
-                "path": directory,
+                "path": str(directory),
                 "type": "directory",
                 "size": 0,
-                "children": []
+                "children": [],
             }
+            if self.node_callback:
+                self.node_callback(empty, parent_id)
+            return 0
 
-        for item in items:
+        # --- Insérer le dossier parent IMMÉDIATEMENT (taille provisoire 0) ---
+        node_id = f"{parent_id}/{directory.name}"
+        dir_node = {
+            "name": directory.name,
+            "path": str(directory),
+            "type": "directory",
+            "size": 0,          # mis à jour après
+            "_id": node_id,
+        }
+        if self.node_callback:
+            self.node_callback(dir_node, parent_id)
 
+        total_size = 0
+        subdirs = []
+
+        # `scandir` garde le résultat du `stat()` en cache (un seul appel
+        # système par entrée au lieu de iterdir + is_file + stat séparés).
+        for entry in entries:
+            if self._cancelled:
+                break
             try:
-
-                if item.is_file():
-
-                    size = item.stat().st_size
-
-                    children.append({
-                        "name": item.name,
-                        "path": item,
-                        "type": "file",
-                        "size": size,
-                        "children": []
-                    })
-
-                    total_size += size
-                    self.update_progress()
-
-                elif item.is_dir():
-
-                    child_tree = self.build_tree(item)
-
-                    children.append(child_tree)
-
-                    total_size += child_tree["size"]
-                    self.update_progress()
-
-            except (PermissionError, OSError):
-
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
                 continue
 
-        children.sort(
-            key=lambda item: item["size"],
-            reverse=True
-        )
+            if is_dir:
+                subdirs.append(entry)
+                continue
 
-        return {
-            "name": directory.name,
-            "path": directory,
-            "type": "directory",
-            "size": total_size,
-            "children": children
-        }
+            try:
+                size = entry.stat(follow_symlinks=False).st_size
+            except (PermissionError, OSError):
+                size = 0
+
+            file_node = {
+                "name": entry.name,
+                "path": entry.path,
+                "type": "file",
+                "size": size,
+                "_parent_id": node_id,
+            }
+            total_size += size
+
+            if self.node_callback:
+                self.node_callback(file_node, node_id)
+
+            self._tick()
+
+        # --- Sous-dossiers : récursion ---
+        for d in subdirs:
+            if self._cancelled:
+                break
+            child_size = self._scan(Path(d.path), node_id)
+            total_size += child_size
+            self._tick()
+
+        # --- Met à jour la taille du dossier dans l'UI ---
+        if self.node_callback and not self._cancelled:
+            update_node = {
+                "name": directory.name,
+                "path": str(directory),
+                "type": "directory_update",   # signal spécial pour refresh taille
+                "size": total_size,
+                "_id": node_id,
+            }
+            self.node_callback(update_node, parent_id)
+
+        return total_size
+
+    # Intervalle minimal entre deux notifications UI : sur un arbre de
+    # centaines de milliers de fichiers, notifier à chaque fichier sature
+    # la boucle Tk (`after()` par item) et ralentit le scan lui-même.
+    _TICK_INTERVAL = 0.05
+
+    def _tick(self, n: int = 1) -> None:
+        with self._lock:
+            self._processed += n
+            # Étend dynamiquement l'estimation si on dépasse
+            if self._processed > self._total:
+                self._total = int(self._processed * 1.2)
+
+            now = time.monotonic()
+            if now - self._last_tick_at < self._TICK_INTERVAL:
+                return
+            self._last_tick_at = now
+
+            progress = min(self._processed / self._total, 0.99)
+            processed = self._processed
+            total = self._total
+
+        if self.progress_callback:
+            self.progress_callback(progress, processed, total)
